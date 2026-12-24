@@ -128,7 +128,7 @@ body.busy{cursor:progress}body.busy #sky,body.busy #ui *{pointer-events:none!imp
 <canvas id="sky" aria-label="Accretion disk and black hole. Drag to rotate the camera."></canvas>
 <div id="ui">
 <div class="brand"><svg viewBox="0 0 44 38" aria-hidden="true"><circle cx="22" cy="19" r="13.8"/><ellipse cx="22" cy="19" rx="22" ry="4.1" transform="rotate(-28 22 19)"/><circle cx="35" cy="9" r="2.5" fill="currentColor" stroke="none"/></svg>ASTRA <span class="edition">XI</span><button id="swap" title="Switch between Kerr and Schwarzschild (K)" aria-pressed="true"></button></div>
-<div class="top"><span id="fps">— FPS</span><div class="glass">
+<div class="top"><span id="fps">- FPS</span><div class="glass">
 <button id="sound" title="Turn on ambient sound (M)" aria-pressed="false"></button><button id="snap" title="Save high-resolution PNG (P)"></button><button id="screen" title="Full screen (F)"></button><button id="hide" title="Hide interface (H)"></button>
 </div></div>
 <div class="glass view"><button id="camera" title="Camera angles (1–9, G, L)" aria-expanded="false" aria-controls="views"></button></div>
@@ -188,7 +188,7 @@ body.busy{cursor:progress}body.busy #sky,body.busy #ui *{pointer-events:none!imp
 <div class="row">Cinematic tour <kbd>T</kbd></div>
 <div class="row">Ambient sound <kbd>M</kbd></div>
 <div class="row">Auto orbit <kbd>O</kbd></div>
-<div class="row">Camera angles <kbd>1 – 9</kbd></div>
+<div class="row">Camera angles <kbd>1-9</kbd></div>
 <div class="row">Show / hide interface <kbd>H</kbd></div>
 <div class="row">Save frame <kbd>P</kbd></div>
 <p>Press L to watch the planet behind the black hole split into arcs. Pause with Space and fine-tune with the arrow keys. Dragging stops the automatic transit.</p>
@@ -196,7 +196,7 @@ body.busy{cursor:progress}body.busy #sky,body.busy #ui *{pointer-events:none!imp
 <p>Press V to turn off plasma depth and the distant sky together. Press it again to bring back both of your values.</p>
 <p>Drag during the tour to take over the camera. Use two fingers to zoom, pan or roll the frame. Double-tap to bring hidden controls back.</p>
 <p>To watch a flare, pick a camera with 3 or 7, then press E. With light travel delay on, the images of the same event arrive at different moments.</p>
-<p>Press K to compare the models in the same frame. Open display settings to adjust the spin. Positive values follow the disk’s rotation, negative values oppose it. At zero, the Schwarzschild solution takes over.</p>
+<p>Press K to compare the models in the same frame. Open display settings to adjust the spin. Positive values follow the disk's rotation, negative values oppose it. At zero, the Schwarzschild solution takes over.</p>
 <p>The innermost stable circular orbit (ISCO) and event horizon radii are in units of GM/c². Light paths are integrated numerically. Gas motion, storms and scattering are modeled for visual purposes. The deflection of nearby stars is approximated by distance.</p>
 </div>
 <div id="timeline"></div></div><div id="toast" role="status" hidden></div>
@@ -5929,7 +5929,7 @@ views.forEach(([name],i)=>{
 $('reset').onclick=()=>preset(active);
 updateView();
 let lastNonzero=s.chi;
-function spinLabel(x,n=3){return (x<0?'−':x>0?'+':'')+Math.abs(x).toFixed(n)}
+function spinLabel(x,n=3){return (x<0?'-':x>0?'+':'')+Math.abs(x).toFixed(n)}
 function drawModelUI(){
  const a=s.kerr?s.chi:0;
  const {R,H}=holePhysics(a);
