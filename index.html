@@ -167,7 +167,7 @@ body.busy{cursor:progress}body.busy #sky,body.busy #ui *{pointer-events:none!imp
 <label>Inner flow and flares <input type="checkbox" checked id="activity"></label>
 <label>Light travel delay <input type="checkbox" checked id="delay"></label>
 <label>Color palette <select id="tone"><option value="0">Amber</option><option value="1">Platinum</option><option value="2">Ice blue</option></select></label>
-<label>Resolution <select id="quality"><option value="0" selected>Automatic</option><option value=".65">Performance</option><option value="1">Native</option><option value="1.4">High</option></select></label>
+<label>Resolution <select id="quality"><option value="0" selected>Automatic</option><option value=".65">Performance</option><option value="1">Native</option><option value="live">Native 60 (temporal)</option><option value="1.4">High</option></select></label>
 <label>Frame rate <select id="cap"><option value="0">Display rate</option><option value="90">90 FPS</option><option value="60">60 FPS</option><option value="30">30 FPS</option></select></label>
 <label id="alt">Horizon height <output id="v_horizon"></output><input type="range" id="horizon" min=".06" max=".6" step=".001"></label>
 <label id="vessel">Survey craft <input id="ship" type="checkbox" checked></label>
@@ -490,7 +490,7 @@ gl.texParameteri(gl.TEXTURE_2D,gl.TEXTURE_MIN_FILTER,gl.LINEAR_MIPMAP_LINEAR);
 
 // Radiative structure of the gas in azimuth and log radius.
 // Both direct and multiply imaged rays see the same evolving flow.
-const chart=surface(4096,2304,gl.RGBA16F,null,true);
+let chart=surface(4096,2304,gl.RGBA16F,null,true);
 gl.texParameteri(gl.TEXTURE_2D,gl.TEXTURE_WRAP_T,gl.CLAMP_TO_EDGE);
 // The long-wave displacement is smooth across hundreds of filaments.
 // Cache it separately, never filtering the actual emitting filaments.
@@ -635,7 +635,7 @@ void main(){
 // Gather incident light in the gas frame. Eight cones see nearby knots
 // at full detail, then widen through the more distant, attenuating layers.
 // Store energy at three depths and the open fraction above the gas.
-const lighting=surface(1536,864,gl.RGBA16F,null,true);
+let lighting=surface(1536,864,gl.RGBA16F,null,true);
 gl.texParameteri(gl.TEXTURE_2D,gl.TEXTURE_WRAP_T,gl.CLAMP_TO_EDGE);
 const diffuse=program(`
 uniform sampler2D field;
@@ -4679,6 +4679,7 @@ const strata=surface(Math.min(6144,gl.getParameter(gl.MAX_TEXTURE_SIZE)),1536);
  gl.deleteProgram(p);
 }
 const coast=program(`
+uniform float stormLayers;
 uniform sampler2D env,envLight,gas,flow,terrain,plates,weatherMap,relief;
 uniform vec4 eye,dim;
 uniform vec4 lamp;
@@ -5008,7 +5009,8 @@ vec3 volcanicWorld(vec2 q,vec3 space){
  float trans=1.;
  float flash=stormLight(c,time);
  for(int i=0;i<11;i++){
-   float z=(10.5-float(i))/11.;
+   if(float(i)>=stormLayers)break;
+   float z=1.-(.5+float(i))/stormLayers;
    vec2 tc=mix(loc,c,.061+.939*z);
    float h=weather(tc,lod);
    vec2 cell=tc*10.+vec2(.0011*time,.31)+vec2(-.0026,.0041)*z;
@@ -5016,7 +5018,7 @@ vec3 volcanicWorld(vec2 q,vec3 space){
    vec4 millet=textureLod(weatherMap,tc*vec2(16.,19.)+vec2(.52-.009*z,.016*z),lod+1.86);
    float k=h+.14*(ice.g-.5)+.21*(ice.a-.5)+.166*(millet.a-.5)+.19*(millet.g-.5);
    float mass=smoothstep(.0,.382,k-.185-z*.54)*smoothstep(.122,.61,k);
-   float alpha=1.-exp(-mass*(.63+.27*(1.-n.z)));
+   float alpha=1.-exp(-mass*(.63+.27*(1.-n.z))*(11./stormLayers));
    if(alpha<.002)continue;
    float ahead=weather(tc+ldir*.00113,lod+.19);
    float shadow=weather(tc+ldir*.00327,lod+.48);
@@ -5499,10 +5501,60 @@ function exposureFor(view,active){
  if(motion*r*s.shutter<.24&&Math.hypot(ox-p.pose[0],oy-p.pose[1],r-p.pose[2])<.4)return null;
  return {now:current.pose,prior:p.pose,delta:[da,dt,s.shutter,0],axes:[current.pitch,p.pitch,s.kerr?s.chi:0],moon:[moonCenter[0],moonCenter[1],s.moon]};
 }
+// Each packed texel holds a ray through one exact native pixel. Rotate the
+// offset to refresh the entire sky without scaling the scene framebuffer.
+const nativeMaps={chart,lighting};
+let quickMaps,liveBuffers,livePose,liveStep=0,gatherSky;
+function selectMaps(live){
+ if(live&&!quickMaps)quickMaps={chart:surface(2048,1152,gl.RGBA16F,null,true),lighting:surface(768,432,gl.RGBA16F,null,true)};
+ const maps=live?quickMaps:nativeMaps;
+ if(chart===maps.chart)return;
+ chart=maps.chart;lighting=maps.lighting;chartTime=gasGridTime=NaN;
+}
+function skyBuffers(w,h){
+ if(!liveBuffers){
+   liveBuffers={rays:surface(Math.ceil(w/3),Math.ceil(h/2)),history:[surface(w,h),surface(w,h)]};
+   list.push(liveBuffers.rays,...liveBuffers.history);
+ }
+ return liveBuffers;
+}
+const gatherSource=`
+uniform sampler2D priorSky,fresh;
+uniform vec4 lattice;
+uniform vec2 packedSize;
+uniform vec4 priorView,nowView;
+uniform float drift;
+void main(){
+ vec2 p=floor(gl_FragCoord.xy);
+ vec2 cell=(p-lattice.zw)/lattice.xy;
+ vec2 center=floor(cell+.5);
+ vec2 size=vec2(textureSize(priorSky,0));
+ vec2 q=(gl_FragCoord.xy-nowView.xy)*(priorView.z/nowView.z);
+ float r=priorView.w-nowView.w;
+ vec2 at=(priorView.xy+mat2(cos(r),sin(r),-sin(r),cos(r))*q)/size;
+ vec3 old=textureLod(priorSky,at,0.).rgb;
+ vec3 ray=texelFetch(fresh,ivec2(clamp(center,vec2(0.),packedSize-1.)),0).rgb;
+ // Keep the exact samples around thin features. Restrict lingering light
+ // after a transient to the range of the current local neighbourhood.
+ if(all(lessThan(abs(cell-center),vec2(.01)))){frag=vec4(mix(ray,old,.15*(1.-drift)),1.);return;}
+ vec2 a=clamp(floor(cell),vec2(0.),packedSize-1.);
+ vec2 b=clamp(floor(cell)+1.,vec2(0.),packedSize-1.);
+ vec3 c=texelFetch(fresh,ivec2(a),0).rgb;
+ vec3 d=texelFetch(fresh,ivec2(b.x,a.y),0).rgb;
+ vec3 e=texelFetch(fresh,ivec2(a.x,b.y),0).rgb;
+ vec3 f=texelFetch(fresh,ivec2(b),0).rgb;
+ vec3 lo=min(min(c,d),min(e,f)),hi=max(max(c,d),max(e,f));
+ vec2 k=fract(cell);
+ vec3 estimate=mix(mix(c,d,k.x),mix(e,f,k.x),k.y);
+ float outside=any(notEqual(at,clamp(at,0.,1.)))?1.:0.;
+ float moving=max(drift,outside);
+ vec3 history=mix(old,clamp(old,lo*.5,hi*2.+.01),moving);
+ frag=vec4(mix(history,estimate,max(outside,.09+.48*moving)),1.);
+}`;
 let list=[],full,backdrop,landscape,samples=0;
 function resize(w,h){
  for(let l of list){gl.deleteTexture(l.tex);gl.deleteFramebuffer(l.f);}
- canvas.width=w;canvas.height=h;list=[];paths=null;
+ canvas.width=w;canvas.height=h;list=[];paths=null;liveBuffers=livePose=null;
  for(let i=0;i<9;i++){list.push(surface(w,h));w=Math.max(1,w>>1);h=Math.max(1,h>>1)}
  full=list[0];transport=surface(canvas.width,canvas.height);list.push(transport);samples=0;backdrop=surface(canvas.width,canvas.height);list.push(backdrop);landscape=null;
 }
@@ -5529,6 +5581,22 @@ function frame(w,h){
  return {r,angle,moonCenter,yaw,ox:w*(cx+s.x+(.67-.08*portrait-cx)*s.follow)-s.follow*r*u,
  oy:h*(cy+s.y+(.57-cy)*s.follow)-s.follow*r*v};
 }
+// Match volcanicWorld's projected limb. Only fully opaque areas below
+// that limb may keep their native samples for two more frames.
+function drawOrbit(w,h,maps,vars){
+ const angle=.105+.026*Math.sin(.026*s.time),r=2.46;
+ const x0=w*.5-r*h*Math.sin(angle),y0=h*(s.horizon-r*Math.cos(angle));
+ const width=Math.ceil(w/12);
+ gl.enable(gl.SCISSOR_TEST);
+ for(let x=0,i=0;x<w;x+=width,i++){
+   const dx=Math.max(Math.abs(x-x0),Math.abs(x+width-x0));
+   const y=(i+liveStep)%3===0?0:Math.max(0,Math.floor(y0+Math.sqrt(Math.max(0,(r*h)**2-dx**2))-8));
+   gl.scissor(x,y,width,Math.max(0,h-y));
+   if(!i)pass(coast,full,maps,vars);
+   else gl.drawArrays(gl.TRIANGLES,0,3);
+ }
+ gl.disable(gl.SCISSOR_TEST);
+}
 function draw(keep=.86,pair=false,active=false){
  const {w,h}=full;
  const kerr=s.kerr&&s.chi!==0;
@@ -5536,38 +5604,55 @@ function draw(keep=.86,pair=false,active=false){
  const scene=polar?polarProgram:kerr?(rotating??=program(sceneKerr())):(classic??=program(sceneClassic()));
  const air=kerr?(airRotating??=program(airSource(sceneKerrBase))):(airClassic??=program(airSource(sceneClassic)));
  const params=kerr?criticalCurve(s.chi,s.pitch*rad):null;
- updateGas(s.time);
- buildGasGrid(s.time,params||holePhysics(0));
+ const live=active&&!saving&&$('quality').value==='live';
  const view=frame(w,h),shutter=exposureFor(view,active);
+ const pose=live?[w,h,s.pitch,s.yaw,view.angle,view.ox,view.oy,view.r,s.chi,kerr,s.ground,s.moon,s.depth,s.deep,s.delay,s.activity,s.burst,s.azimuth,s.horizon,s.ship,s.light,s.glow]:null;
+ const prev=livePose;
+ const reuse=live&&prev&&pose.every((v,i)=>i>=2&&i<=7||v===prev[i])&&
+   Math.abs(s.pitch-prev[2])<.45&&Math.abs(s.yaw-prev[3])<1.1&&Math.abs(view.angle-prev[4])<.04&&
+   Math.abs(view.r/prev[7]-1)<.035&&Math.hypot(view.ox-prev[5],view.oy-prev[6])<.04*h;
+ const drift=reuse?Math.min(1,(Math.abs(s.pitch-prev[2])+Math.abs(s.yaw-prev[3])*.24)*rad*view.r):0;
+ livePose=pose;
+ if(!reuse)liveStep=0;
+ selectMaps(live);
+ // Alternate the fluid atlas and its volume lighting on settled views.
+ if(!reuse||liveStep%2===0)updateGas(s.time);
+ if(!reuse||liveStep%2===1)buildGasGrid(chartTime,params||holePhysics(0));
  if(s.ground&&(shutter||s.ground===1)&&!landscape){landscape=surface(w,h);list.push(landscape)}
  for(let sub=0;sub<(pair?2:1);sub++){
  if(sub)keep=.5;
  if(keep<=0)samples=0;
- const accumulate=samples>0&&keep>0&&!s.ground;
+ const accumulate=!live&&samples>0&&keep>0&&!s.ground;
  function blendHistory(){
    const k=Math.min(keep,1.-1./samples);
    gl.enable(gl.BLEND);gl.blendColor(0,0,0,k);gl.blendFunc(gl.ONE_MINUS_CONSTANT_ALPHA,gl.CONSTANT_ALPHA);
  }
- const jx=pair?(sub-.5)*.42:(samples&&keep?(samples*.754877666%1)-.5:0);
- const jy=pair?(sub-.5)*.54:(samples&&keep?(samples*.569840291%1)-.5:0);
+ const jx=live?0:pair?(sub-.5)*.42:(samples&&keep?(samples*.754877666%1)-.5:0);
+ const jy=live?0:pair?(sub-.5)*.54:(samples&&keep?(samples*.569840291%1)-.5:0);
  samples++;
 
  let {angle,r,ox,oy,moonCenter,yaw}=view;
  const output=s.ground?backdrop:full;
- const stage=shutter?(s.ground?landscape:backdrop):output;
+ const target=shutter?(s.ground?landscape:backdrop):output;
+ const cache=live?skyBuffers(w,h):null;
+ const stepX=reuse?3:1,stepY=reuse?(s.ground===2?3:2):1;
+ const phase=liveStep%(stepX*stepY),dx=phase%stepX,dy=(Math.floor(phase/stepX)+dx)%stepY;
+ const rw=Math.ceil(w/stepX),rh=Math.ceil(h/stepY);
+ const stage=reuse?{...cache.rays,w:rw,h:rh}:live?cache.history[1]:target;
+ const airTarget=reuse?{...transport,w:rw,h:rh}:transport;
  const inputs={lut:rays,gas:atlas,whorl:flow,crust:plates,turb:plasma,braids:threadsMap,volume:chart,bounce:lighting,returns:echoes,cells,litGas:illuminated,...(kerr?{criticalMap:rimMap}:{})};
- const vars={...(kerr?{hole:params.hole,constants:params.constants,ordersK:[2]}:{}),moonCenter,batch:[2,5,3,4],effects:[s.depth,s.deep,s.fine?2.:1.,(samples*.754877666)%1],cam:[s.pitch*rad,yaw,angle,r],frame:[w,h,ox+jx,oy+jy],spin:[s.time,s.glow,s.light],planet:[s.moon],counts:[7,14,28,6],events:[s.delay,s.activity,s.burst,s.azimuth]};
- if(Math.abs(Math.sin(s.pitch*rad))<.53001)pass(air,transport,inputs,vars);
+ const vars={...(kerr?{hole:params.hole,constants:params.constants,ordersK:[2]}:{}),moonCenter,batch:[2,5,3,4],effects:[s.depth,s.deep,s.fine?2.:1.,(samples*.754877666)%1],cam:[s.pitch*rad,yaw,angle,r],frame:[rw*stepX,rh*stepY,ox+jx+(stepX-1)*.5-dx,oy+jy+(stepY-1)*.5-dy],spin:[s.time,s.glow,s.light],planet:[s.moon],counts:[7,14,28,6],events:[s.delay,s.activity,s.burst,s.azimuth]};
+ if(Math.abs(Math.sin(s.pitch*rad))<.53001)pass(air,airTarget,inputs,vars);
  if(splitRays&&kerr&&!polar){
    paths??=allocatePaths(w,h);
    pathPass??=program(raySource());
    const coeffs={gas:atlas,whorl:flow,turb:plasma,braids:threadsMap,volume:chart,bounce:lighting,litGas:illuminated,criticalMap:rimMap,transport,...paths.maps};
-   for(let y=0;y<h;y+=paths.rows){
+   for(let y=0;y<rh;y+=paths.rows){
      gl.disable(gl.BLEND);
      vars.bandY=[y];paths.dy=-y;
-     pass(pathPass,paths,inputs,vars);
+     pass(pathPass,reuse?{...paths,w:rw,h:rh}:paths,inputs,vars);
      if(accumulate&&!shutter)blendHistory();
-     gl.enable(gl.SCISSOR_TEST);gl.scissor(0,y,w,paths.rows);
+     gl.enable(gl.SCISSOR_TEST);gl.scissor(0,y,rw,paths.rows);
      pass(scene,stage,coeffs,vars);
      gl.disable(gl.SCISSOR_TEST);
    }
@@ -5575,7 +5660,20 @@ function draw(keep=.86,pair=false,active=false){
    if(accumulate&&!shutter)blendHistory();
    pass(scene,stage,{...inputs,transport},vars);
  }
- if(shutter){
+ if(live){
+   if(reuse){
+     gatherSky??=program(gatherSource);
+     pass(gatherSky,cache.history[1],{priorSky:cache.history[0],fresh:stage},{lattice:[stepX,stepY,dx,dy],packedSize:[rw,rh],priorView:[prev[5],prev[6],prev[7],prev[4]],nowView:[ox,oy,r,angle],drift:[drift]});
+     liveStep++;
+   }
+   cache.history.reverse();
+   const src=cache.history[0];
+   if(shutter)pass(shutterPass,output,{src,lut:rays,criticalMap:rimMap},shutter);
+   else{
+     gl.bindFramebuffer(gl.READ_FRAMEBUFFER,src.f);gl.bindFramebuffer(gl.DRAW_FRAMEBUFFER,output.f);
+     gl.blitFramebuffer(0,0,w,h,0,0,w,h,gl.COLOR_BUFFER_BIT,gl.NEAREST);
+   }
+ }else if(shutter){
    if(accumulate)blendHistory();
    pass(shutterPass,output,{src:stage,lut:rays,criticalMap:rimMap},shutter);
  }
@@ -5587,11 +5685,12 @@ function draw(keep=.86,pair=false,active=false){
    pass(blur,list[i],{src:prev},{delta:[.8/prev.w,.8/prev.h]});
  }
  const lens=.97*Math.min(1.3,Math.max(.44,w/h/1.55)),pan=Math.sin(yaw)*.21+Math.sin(s.time*.046)*.034;
- const coastVars={setting:[s.ground],eye:[s.time,pan,s.horizon,lens],dim:[w,h,-jx,-jy],lamp:[(ox-w*.5+r*1.03*Math.cos(angle))/(h*lens)+pan,(oy/h-s.horizon+1.03*r/h*Math.sin(angle))/lens,r/h,s.ship]};
+ const coastVars={stormLayers:[live?6:11],setting:[s.ground],eye:[s.time,pan,s.horizon,lens],dim:[w,h,-jx,-jy],lamp:[(ox-w*.5+r*1.03*Math.cos(angle))/(h*lens)+pan,(oy/h-s.horizon+1.03*r/h*Math.sin(angle))/lens,r/h,s.ship]};
  const scenery={env:backdrop,envLight:list[5],gas:atlas,flow,terrain:strata,relief:coastRelief,plates,weatherMap};
  if(ocean)pass(coast,landscape,scenery,coastVars);
- if(samples>1&&keep>0){gl.enable(gl.BLEND);gl.blendColor(0,0,0,Math.min(keep,1.-1./samples));gl.blendFunc(gl.ONE_MINUS_CONSTANT_ALPHA,gl.CONSTANT_ALPHA)}
+ if(!live&&samples>1&&keep>0){gl.enable(gl.BLEND);gl.blendColor(0,0,0,Math.min(keep,1.-1./samples));gl.blendFunc(gl.ONE_MINUS_CONSTANT_ALPHA,gl.CONSTANT_ALPHA)}
  if(ocean)pass(marine,full,{mirror:landscape,gas:atlas,terrain:strata},coastVars);
+ else if(reuse&&keep>0&&s.ground===2&&pose.every((v,i)=>v===prev[i]))drawOrbit(w,h,scenery,coastVars);
  else pass(coast,full,scenery,coastVars);
  }
  gl.disable(gl.BLEND);
@@ -5639,7 +5738,7 @@ function fit(){
  dirty=true;slow=fast=0;qualityTimer=performance.now()+1500;
 }
 window.addEventListener('resize',fit);
-$('quality').onchange=()=>{scale=1;fit()};
+$('quality').onchange=()=>{scale=1;samples=0;livePose=null;fit()};
 const panels={options:'settings',help:'info',camera:'views'};
 function panel(name){
  dismiss();
@@ -6056,7 +6155,7 @@ function tick(now){
    slowMotionFrames=dt>.034 ? slowMotionFrames+1 : 0;
    if(slowMotionFrames>=5)motionPair=false;
  }
- const multi=!!moving&&scale>.8&&motionPair&&full.w*full.h<3500000&&+$('quality').value!==.65;
+ const multi=$('quality').value!=='live'&&!!moving&&scale>.8&&motionPair&&full.w*full.h<3500000&&+$('quality').value!==.65;
  draw(moving?0:(playing?clamp(.60-dt*s.rate*7,.08,.58):.95),multi,playing);
  if(moving){
  $('angle').textContent=s.pitch.toFixed(1)+'°';
@@ -6070,7 +6169,7 @@ function tick(now){
  const fps=1000*count/(now-statsAt);count=0;statsAt=now;
  if(playing){
  $('fps').textContent=Math.round(fps)+' FPS';
- if(now>qualityTimer&&!+$('quality').value){
+ if(now>qualityTimer&&$('quality').value==='0'){
  slow=fps<23?slow+1:0;fast=fps>48?fast+1:0;
  if(slow>=2&&scale>.54){scale=Math.max(.54,scale*.84);fit()}
  else if(fast>=4&&scale<1){scale=Math.min(1,scale*1.12);fit()}
