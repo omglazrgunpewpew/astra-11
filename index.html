@@ -256,7 +256,7 @@ body:has(.panel:not([hidden])) #fly,.cinema #fly{display:none}
 <label for="f_world">Surroundings <output id="v_f_world"></output><input type="range" id="f_world" min="0" max="1" step=".01"></label>
 <label for="f_music">Music and ambience <output id="v_f_music"></output><input type="range" id="f_music" min="0" max="1" step=".01"></label></div>
 <div><h3>Graphics</h3>
-<label>Render scale <select id="f_scale"><option value="0">Automatic</option><option value="1">Full</option><option value=".84">84%</option><option value=".68">68%</option><option value=".52">52%</option></select></label>
+<label>Render scale <select id="f_scale"><option value="0">Automatic</option><option value="1">Full</option><option value="native60">Native 60</option><option value=".84">84%</option><option value=".68">68%</option><option value=".52">52%</option></select></label>
 <label>Frame rate <select id="f_fps"><option value="0">Automatic</option><option value="60">About 60 FPS</option><option value="30">About 30 FPS</option><option value="1">Every refresh</option></select></label>
 <p id="v_now"></p>
 <h3>Handling and camera</h3>
@@ -10324,6 +10324,7 @@ function drawLand(c,flip){
 const landShade=()=>`
 uniform sampler2D spot,gas,flow,plates;uniform sampler2DArray height,slope,soil;
 uniform vec4 tiles[11],landAt,lay[9];
+uniform float nativeFlight;
 `+'\n#define PLATES\n#define GAS\n'+globeShapeHead+skyShade()+airShape+mapShape+ownClock(planetShape)+coverShape+globeShape+orbitShade+noxStone+coastStone+`
 const float U=260.;
 // Height from the finest window that reaches a point, or a coarser one.
@@ -10349,8 +10350,11 @@ vec2 lieOf(vec2 q,float fp,out vec4 m){float held;return lieOf(q,fp,m,held);}
 // first. Longer steps read coarser land, which softens far shadows.
 vec3 trace(vec2 q,float h,float dist,vec3 sun,vec3 second,float n){
  vec3 o=vec3(1.,0.,1.); // shade, cavity, bounce
- float first=clamp(dist*.00195,.16,60.),k=log2(max(2.,9000./first))/13.;
+ // Keep the original shadow reach and sample spacing near the craft.
+ int taps=nativeFlight>.5&&dist>150.?8:14;
+ float first=clamp(dist*.00195,.16,60.),k=log2(max(2.,9000./first))/float(taps-1);
  for(int i=0;i<14;i++){
+  if(i>=taps)break;
   float run=first*exp2((float(i)+n-.5)*k),l=log2(run*.16),drop=run*1.25e-6;
   float a=(land(q+sun.xz*run,l)-h)/run-drop;
   o.x=min(o.x,smoothstep(-.086,.19,sun.y-a));
@@ -10360,7 +10364,7 @@ vec3 trace(vec2 q,float h,float dist,vec3 sun,vec3 second,float n){
   }
   o.y+=.036*sat(a);
  }
- o.y=min(o.y,.92);return o;
+ o.y=min(o.y*(14./float(taps)),.92);return o;
 }
 uniform sampler2D rng,still;uniform sampler2DArray tile;
 uniform vec4 sides[5]; // phases of the tiles on walls, seen along x and along z
@@ -10587,7 +10591,7 @@ vec3 surface(vec2 q,float h,vec3 packed,vec3 V,float dist,out float solid){
  int face=z0.face,side=z2.face;vec2 lit=side==1?sun.xz:side==0?sun.zy:sun.xy;
  float flat_=face==1?smoothstep(.45,.75,N.y):1.;
  Bed rock=Bed(vec2(0.),vec2(0.),0.,0.,1.,0.,0.,vec3(0.),mat2(1.)),grit=rock,sand=rock,dust=rock,big=rock;
- float near=sat(2.2-fp*9.),lie=length(slant),far=1.-smoothstep(1.5,5.,fp),wide_=1.-smoothstep(10.,32.,fp);
+ float near=sat(2.2-fp*mix(9.,12.,nativeFlight)),lie=length(slant),far=1.-smoothstep(1.5,5.,fp),wide_=1.-smoothstep(10.,32.,fp);
  // The small tile bends the large one a little, or its texels would show. Not
  // where it is seen from above on a steep side, there it would fray the cracks.
  float nigh=.8*smoothstep(.0075,.003,fp);
@@ -10797,7 +10801,7 @@ function shadeLand(c,target,spot,maps={},vars={}){
  dressCrust(ground,c.eye[0],c.eye[2]);
  const [ribs,ball]=nearArches(c.eye);gl.uniform4fv(at(ground,'ribs'),ribs);gl.uniform4fv(at(ground,'ball'),ball);
  gl.uniform4fv(at(ground,'tiles'),v.tiles);gl.uniform4fv(at(ground,'lay'),layVars(c.eye));
- flatPass(ground,target,{spot,gas:atlas,flow,plates,height:land.height,slope:land.slope,soil:land.soil,...F.skyMaps,...cloudMaps(),...craftKit.maps(),...maps},{...air,landAt:v.landAt,...F.skyVars,...cloudVars(),...craftKit.vars(),...vars});
+ flatPass(ground,target,{spot,gas:atlas,flow,plates,height:land.height,slope:land.slope,soil:land.soil,...F.skyMaps,...cloudMaps(),...craftKit.maps(),...maps},{...air,nativeFlight:[nativeMode()?1:0],landAt:v.landAt,...F.skyVars,...cloudVars(),...craftKit.vars(),...vars});
 }
 // ---- Everything beyond the ground: the traced hole and its stars, the air in
 // front of them, their mirror image under the water, and the small planet of
@@ -22737,6 +22741,15 @@ function passArches(){
 // refresh: milliseconds from one refresh of the display to the next.
 const gov={every:1,scale:1,refresh:16.7,cost:0,gaps:[],asked:[],calm:0,over:0,last:-1e9,note:'',noteAt:-1e9,changed:0,sky:1,gas:1,thin:0,thinFor:0};
 const stopwatch=gl.getExtension('EXT_disjoint_timer_query_webgl2');
+const nativeMode=()=>prefs.scale==='native60';
+const nativeGas=[.50,.44,.40];
+function setRenderScale(){
+ const live=nativeMode();
+ gov.scale=F.res=live?1:+prefs.scale||1;
+ gov.sky=live?.30:1;gov.gas=live?nativeGas[1]:1;
+ gov.spare=gov.tight=gov.over=gov.calm=0;
+ gov.changed=now();gov.every=1;
+}
 const scales=[1,.92,.84,.76,.68,.6,.52];
 const thins=[1,.86,.74,.64]; // how close the rays through the gas lie, from close up
 // What the governor does is told, but not into the words between the horizon and the end. The scale beside the frame rate stays.
@@ -22784,6 +22797,19 @@ function govern(fps,busy){
  if(n>g.every){if(++g.over>=2){g.every=n;g.over=0;g.calm=0}}
  else if(n<g.every){if(cost<.8*(g.every-1)*g.refresh&&++g.calm>6){g.every--;g.calm=0}}
  else g.over=g.calm=0;
+ if(nativeMode()){
+   // Keep the primary scene native. Change the gas lattice only after
+   // sustained pressure or sustained headroom, never during a transition.
+   if(!close.on||close.mix<1||t-g.changed<2500)return;
+   const i=nativeGas.indexOf(g.gas),target=Math.max(1000/60,room);
+   g.tight=cost>target*.98?g.tight+1:0;
+   g.spare=cost<target*.72?g.spare+1:0;
+   if(g.tight>=3&&i<nativeGas.length-1||g.spare>=8&&i>0){
+     g.gas=nativeGas[i+(g.tight>=3?1:-1)];
+     g.changed=t;g.spare=g.tight=0;
+   }
+   return;
+ }
  if(!close.on||+prefs.scale)g.gas=1;
  if(+prefs.scale){g.sky=1;if(g.scale!==+prefs.scale){g.scale=+prefs.scale;F.res=g.scale}return}
  // The last thing to give way is how often the sky is traced anew.
@@ -23154,7 +23180,7 @@ function farOff(){
  restart(null,0,places[FAR]);setFrame(places[FAR],1);Object.assign(view,{hold:1,holdTo:1,wait:0,seated:false,seat:0});releaseKeys();titleAt=-9;gov.noteAt=-1e9;
  Object.assign(T,{sum,track,work:w,away:true,from:0,start:null,bare});stageIs('far');G.rest=0;
  // The still view is owed its full size.
- gov.scale=+prefs.scale||1;F.res=gov.scale;gov.sky=1;gov.changed=now();gov.spare=gov.tight=0;F.bare=false;$('flight').classList.remove('bare');bright(0);fadeFrom=now()+500;idle();
+ setRenderScale();F.bare=false;$('flight').classList.remove('bare');bright(0);fadeFrom=now()+500;idle();
  if(locked())document.exitPointerLock();canvas.style.cursor='default';
  lost.push({type:'far'});camera(1e-3,pose(1),false,false);
 }
@@ -23531,7 +23557,7 @@ function drawLists(){
 // What the machine is doing right now, in words.
 function readings(){
  const W=Math.round(innerWidth*devicePixelRatio),H=Math.round(innerHeight*devicePixelRatio),part=sky.share*F.h/H;
- $('v_now').textContent='Now '+F.iw+' × '+F.ih+' in a window of '+W+' × '+H+(part<.97?', the hole at '+Math.round(100*part)+'%':'')+', '+Math.round(rate)+' FPS'+(gov.cost?', '+gov.cost.toFixed(1)+' ms on the graphics card':'');
+ $('v_now').textContent='Now '+F.iw+' × '+F.ih+' in a window of '+W+' × '+H+(nativeMode()&&close.on&&close.low?', gas grid '+close.low.w+' × '+close.low.h:part<.97?', the hole at '+Math.round(100*part)+'%':'')+', '+Math.round(rate)+' FPS'+(gov.cost?', '+gov.cost.toFixed(1)+' ms on the graphics card':'');
 }
 const ping=(name,data)=>sound.event(name,data);
 function setCourse(i){
@@ -23589,7 +23615,7 @@ async function enter(){
   state='load';exit();if(!gl.isContextLost())toast('Flight could not start on this graphics card');return;
  }
  frames=0;since=now();F.res=gov.scale;
- Object.assign(s,{fade:1,ground:0,moon:0});scale=1;fit();
+ setRenderScale();Object.assign(s,{fade:1,ground:0,moon:0});scale=1;fit();
  if(!F.wrote){await rehearse(over);if(over())return}
  chooseCourse(-1);view.seated=false;view.seat=0;zone=start.craft[1]>1.2e6?5:start.craft[1]>2e5?4:0;
  restart(null,0,start);fadeFrom=-1e9;setFrame(start,1);
@@ -23729,7 +23755,15 @@ for(const k of ['master','engine','world','music']){
  el.oninput=()=>{sound.level(k,+el.value);sync();if(paused){sound.hold(false);clearTimeout(trying);trying=setTimeout(()=>{if(paused)sound.hold(true)},1500)}};el.onchange=()=>ping('click');
 }
 $('f_sound').checked=sound.on;$('f_sound').onchange=()=>{if($('f_sound').checked!==sound.on)sound.toggle()};
-for(const k of ['scale','fps']){const el=$('f_'+k);el.value=String(prefs[k]||0).replace(/^0\./,'.');el.onchange=()=>{prefs[k]=+el.value;savePrefs();gov.changed=0;if(k==='scale'){gov.scale=F.res=+prefs.scale||1;F.stale=60}ping('click')}}
+for(const k of ['scale','fps']){
+ const el=$('f_'+k);el.value=String(prefs[k]||0).replace(/^0\./,'.');
+ el.onchange=()=>{
+   prefs[k]=k==='scale'&&el.value==='native60'?'native60':+el.value;
+   savePrefs();
+   if(k==='scale'){setRenderScale();F.stale=60}
+   gov.changed=0;ping('click');
+ };
+}
 
 // Instruments. One 2D canvas over the scene, in the interface's own palette.
 const tone={gold:'#ffc38a',soft:'#cbbeb2',pale:'#fff4e4',hot:'#ff7a4d',cyan:'#a9d8ff'};

@@ -17,6 +17,8 @@ A single self-contained ~1.7 MB HTML file (WebGL 2, zero external libraries, tex
 ## Flight Mode
 Choose **Enter Flight Mode**, or press `Enter`, in any still view that offers it. The craft starts where that view was taken. It needs a keyboard and mouse.
 
+The **Native 60** render scale keeps the main flight scene at the display's native resolution and reduces distant black hole sky refresh work and close gas sampling. Fine gas strands can merge, and distant sky updates can lag more during turns. It doesn't guarantee 60 FPS on every graphics card or display size. Automatic and Full keep their existing behavior.
+
 | Action | Control |
 | --- | --- |
 | Accelerate, brake and reverse | `W` `S` |
